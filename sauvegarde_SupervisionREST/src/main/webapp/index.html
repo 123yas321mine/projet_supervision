@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supervision du Data Center</title>
+<style>
+:root{--bg:#f4f1ea;--ink:#0f1b2d;--mute:#4a5568;--navy:#1c2d47;--card:#fff;--up:#c6efce;--upd:#1b6f3a;--down:#ffc7ce;--downd:#a3262f;--acc:#e8833a}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:#0f1b2d;color:#f4f1ea;padding:18px 28px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+header h1{margin:0;font-size:22px}
+.actions{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:14px}
+main{max-width:1000px;margin:24px auto;padding:0 16px;display:grid;gap:20px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px}
+.stat{background:var(--card);border-radius:14px;padding:16px 18px;box-shadow:0 1px 3px #0001}
+.stat b{display:block;font-size:30px;margin-top:4px}
+.stat.up b{color:var(--upd)}.stat.down b{color:var(--downd)}
+.panel{background:var(--card);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px #0001}
+h2{margin:0 0 12px;font-size:18px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid #e6e1d6;font-size:15px}
+th{color:var(--mute);font-weight:600;font-size:13px}
+.badge{display:inline-block;padding:3px 12px;border-radius:999px;font-weight:700;font-size:13px}
+.badge.UP{background:var(--up);color:var(--upd)}.badge.DOWN{background:var(--down);color:var(--downd)}
+button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:8px 14px;background:var(--navy);color:#fff}
+button.sec{background:#e6e1d6;color:var(--ink)}button.del{background:transparent;color:var(--downd);padding:4px 8px}
+button:disabled{opacity:.5;cursor:default}
+form{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+input[type=text],input[type=number]{font:inherit;padding:8px 10px;border:1px solid #c9c2b2;border-radius:8px;min-width:0}
+#msg{margin:10px 0 0;font-size:14px;min-height:20px}.err{color:var(--downd)}.ok{color:var(--upd)}
+#chat{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto;margin-bottom:12px}
+.bulle{padding:9px 13px;border-radius:12px;max-width:85%;white-space:pre-wrap;font-size:15px;line-height:1.4}
+.bulle.moi{align-self:flex-end;background:var(--navy);color:#fff}
+.bulle.ia{align-self:flex-start;background:#eef2f7}
+.bulle small{display:block;color:var(--mute);margin-top:4px}
+#ask{display:flex;gap:8px;flex-wrap:wrap}#ask input{flex:1;min-width:200px}
+.aide{color:var(--mute);font-size:13px;margin:8px 0 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Supervision du Data Center</h1>
+  <div class="actions">
+    <label><input type="checkbox" id="auto"> Actualisation auto (10 s)</label>
+    <button id="refresh">Actualiser</button>
+    <span id="maj"></span>
+  </div>
+</header>
+<main>
+  <section class="stats">
+    <div class="stat">Total<b id="s-total">-</b></div>
+    <div class="stat up">En marche<b id="s-up">-</b></div>
+    <div class="stat down">En panne<b id="s-down">-</b></div>
+    <div class="stat">Disponibilité<b id="s-dispo">-</b></div>
+  </section>
+
+  <section class="panel">
+    <h2>Serveurs</h2>
+    <table>
+      <thead><tr><th>Nom</th><th>Hôte : port</th><th>État</th><th>Latence</th><th></th></tr></thead>
+      <tbody id="corps"></tbody>
+    </table>
+    <form id="ajout">
+      <input type="text" id="nom" placeholder="Nom" required>
+      <input type="text" id="hote" placeholder="Hôte (ex. localhost)" required>
+      <input type="number" id="port" placeholder="Port" min="1" max="65535" required>
+      <button type="submit">Ajouter</button>
+    </form>
+    <p id="msg"></p>
+  </section>
+
+  <section class="panel">
+    <h2>Assistant IA</h2>
+    <div id="chat"></div>
+    <div id="ask">
+      <input type="text" id="question" placeholder="Posez une question sur l'état des serveurs">
+      <button id="envoyer">Demander</button>
+      <button id="analyser" class="sec">Analyser l'état</button>
+    </div>
+    <p class="aide">L'assistant lit l'état actuel des serveurs. Sans clé d'API, un résumé automatique (sans IA) est affiché à la place.</p>
+  </section>
+</main>
+
+<script>
+const API = "api/supervision/";
+let liste = [];
+
+function el(tag, props, ...enfants) {
+  const e = document.createElement(tag);
+  Object.assign(e, props || {});
+  enfants.forEach(c => e.append(c));
+  return e;
+}
+function message(texte, ok) {
+  const m = document.getElementById("msg");
+  m.textContent = texte;
+  m.className = ok ? "ok" : "err";
+}
+async function appel(chemin, options) {
+  const rep = await fetch(chemin, options);
+  let corps = null;
+  try { corps = await rep.json(); } catch (e) { /* pas de JSON */ }
+  if (!rep.ok) throw new Error((corps && (corps.erreur || corps.message)) || ("Erreur " + rep.status));
+  return corps;
+}
+
+async function charger() {
+  try {
+    liste = await appel(API + "serveurs");
+    afficher();
+    document.getElementById("maj").textContent = "Mis à jour à " + new Date().toLocaleTimeString("fr-FR");
+  } catch (e) {
+    message("Impossible de joindre l'API : " + e.message, false);
+  }
+}
+
+function afficher() {
+  const corps = document.getElementById("corps");
+  corps.replaceChildren();
+  let up = 0;
+  liste.forEach(s => {
+    if (s.etat === "UP") up++;
+    const btn = el("button", { className: "del", textContent: "Supprimer" });
+    btn.addEventListener("click", () => supprimer(s.nom));
+    corps.append(el("tr", {},
+      el("td", { textContent: s.nom }),
+      el("td", { textContent: s.hote + " : " + s.port }),
+      el("td", {}, el("span", { className: "badge " + s.etat, textContent: s.etat })),
+      el("td", { textContent: s.etat === "UP" ? s.latenceMs + " ms" : "-" }),
+      el("td", {}, btn)));
+  });
+  const total = liste.length;
+  document.getElementById("s-total").textContent = total;
+  document.getElementById("s-up").textContent = up;
+  document.getElementById("s-down").textContent = total - up;
+  document.getElementById("s-dispo").textContent = total ? Math.round(up * 100 / total) + " %" : "-";
+}
+
+async function ajouter(ev) {
+  ev.preventDefault();
+  const serveur = {
+    nom: document.getElementById("nom").value.trim(),
+    hote: document.getElementById("hote").value.trim(),
+    port: Number(document.getElementById("port").value)
+  };
+  try {
+    await appel(API + "serveurs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(serveur) });
+    message("Serveur ajouté : " + serveur.nom, true);
+    document.getElementById("ajout").reset();
+    charger();
+  } catch (e) { message(e.message, false); }
+}
+
+async function supprimer(nom) {
+  if (!confirm("Supprimer « " + nom + " » ?")) return;
+  try {
+    await appel(API + "serveurs/" + encodeURIComponent(nom), { method: "DELETE" });
+    message("Serveur supprimé : " + nom, true);
+    charger();
+  } catch (e) { message(e.message, false); }
+}
+
+function resumeLocal() {
+  const up = liste.filter(s => s.etat === "UP");
+  const down = liste.filter(s => s.etat !== "UP");
+  let t = up.length + " serveur(s) sur " + liste.length + " répondent.";
+  t += down.length ? " En panne : " + down.map(s => s.nom).join(", ") + "." : " Aucun serveur en panne.";
+  if (up.length) {
+    const lent = up.reduce((a, b) => b.latenceMs > a.latenceMs ? b : a);
+    t += " Le plus lent : " + lent.nom + " (" + lent.latenceMs + " ms).";
+  }
+  return t;
+}
+
+function bulle(classe, texte, note) {
+  const chat = document.getElementById("chat");
+  const b = el("div", { className: "bulle " + classe, textContent: texte });
+  if (note) b.append(el("small", { textContent: note }));
+  chat.append(b);
+  chat.scrollTop = chat.scrollHeight;
+  return b;
+}
+
+async function demander(question) {
+  if (question) bulle("moi", question);
+  const attente = bulle("ia", "…");
+  const boutons = [document.getElementById("envoyer"), document.getElementById("analyser")];
+  boutons.forEach(b => b.disabled = true);
+  try {
+    const r = await appel("api/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    attente.textContent = r.reponse;
+  } catch (e) {
+    attente.textContent = resumeLocal();
+    attente.append(el("small", { textContent: "Résumé automatique (sans IA). Raison : " + e.message }));
+  }
+  boutons.forEach(b => b.disabled = false);
+}
+
+document.getElementById("refresh").addEventListener("click", charger);
+document.getElementById("ajout").addEventListener("submit", ajouter);
+document.getElementById("analyser").addEventListener("click", () => demander(""));
+document.getElementById("envoyer").addEventListener("click", () => {
+  const q = document.getElementById("question");
+  if (q.value.trim()) { demander(q.value.trim()); q.value = ""; }
+});
+document.getElementById("question").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("envoyer").click(); });
+let minuteur = null;
+document.getElementById("auto").addEventListener("change", e => {
+  if (e.target.checked) minuteur = setInterval(charger, 10000); else clearInterval(minuteur);
+});
+charger();
+</script>
+</body>
+</html>
